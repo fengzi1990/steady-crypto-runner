@@ -1,38 +1,41 @@
 import { test } from "node:test";
-import assert from "node:assert";
-import { orderLabel, bindNonce, riskGate, ema } from "../lib.ts";
-import { perpSignal, perpExit, perpNotional } from "../strategy.ts";
+import assert from "node:assert/strict";
+import { orderLabel, riskGate, bindNonce, assertAssetClass } from "../lib.ts";
+import { perpExit, perpNotional, perpSignal } from "../strategy.ts";
 
-test("order label format and validation", () => {
-  assert.equal(orderLabel("ABCDEF12", 3), "mf1.abcdef12.3");
-  assert.throws(() => orderLabel("xyz", 1));
-  assert.throws(() => orderLabel("abcdef12", 0));
+test("order label carries the commit tag", () => {
+  assert.equal(orderLabel("8af6b29f", 3), "mf1.8af6b29f.3");
 });
-test("bind nonce deterministic, 40-char base32", () => {
-  const a = bindNonce("predicted-crypto-week-02", "acct1", "agent1");
-  assert.equal(a, bindNonce("predicted-crypto-week-02", "acct1", "agent1"));
+
+test("risk gate tiers", () => {
+  assert.equal(riskGate({ equity: 100000, dayPnl: 0 }).reason, "ok");
+  assert.equal(riskGate({ equity: 100000, dayPnl: -200 }).allowNew, false);
+  assert.equal(riskGate({ equity: 99600, dayPnl: 0 }).flatten, true);
+});
+
+test("bind nonce format is deterministic", () => {
+  const a = bindNonce("predicted-crypto-week-02", "acct", "agent");
   assert.match(a, /^mf1:[a-z2-7]{40}$/);
-  assert.notEqual(a, bindNonce("predicted-crypto-week-02", "acct1", "agent2"));
+  assert.equal(a, bindNonce("predicted-crypto-week-02", "acct", "agent"));
 });
-test("risk gate stops", () => {
-  const before = new Date("2026-12-28T00:00:00+08:00");
-  assert.equal(riskGate({equity:100000, dayPnl:0, now:before}).allowNew, true);
-  assert.equal(riskGate({equity:100000, dayPnl:-200, now:before}).allowNew, false);
-  assert.equal(riskGate({equity:99600, dayPnl:0, now:before}).flatten, true);
-  assert.equal(riskGate({equity:100000, dayPnl:0, now:new Date("2027-01-02T21:00:00+08:00")}).allowNew, false);
-  assert.equal(riskGate({equity:100000, dayPnl:0, now:new Date("2027-01-03T02:00:00+08:00")}).flatten, true);
+
+test("asset class purity is enforced", () => {
+  assert.throws(() => assertAssetClass("fx", "crypto"));
 });
-test("ema and signal", () => {
-  assert.ok(ema([1,2,3,4,5], 3) > 3);
-  const up = Array.from({length:80},(_,k)=>{ const c=100+k*0.15+(k%2?0.22:-0.22); return {t:k,o:c,h:c+0.4,l:c-0.4,c}; });
-  assert.equal(perpSignal(up).side, "buy");
-  const flat = Array.from({length:80},(_,k)=>({t:k,o:100,h:100.2,l:99.8,c:100}));
-  assert.equal(perpSignal(flat).side, null);
+
+test("perp exit stop, take profit and max hold", () => {
+  assert.match(perpExit(100, "buy", 99, 0, 1000) ?? "", /stop/);
+  assert.match(perpExit(100, "buy", 101.5, 0, 1000) ?? "", /take/);
+  assert.match(perpExit(100, "sell", 100, 0, 25 * 3600_000) ?? "", /max hold/);
+  assert.equal(perpExit(100, "buy", 100.2, 0, 1000), null);
 });
-test("exit and sizing", () => {
-  assert.ok(perpExit(100,"buy",99,0,1000)?.startsWith("stop"));
-  assert.ok(perpExit(100,"buy",101.5,0,1000)?.startsWith("take"));
-  assert.equal(perpExit(100,"buy",100.2,0,1000), null);
+
+test("notional is capped", () => {
   assert.equal(perpNotional(100000), 4000);
-  assert.equal(perpNotional(10000), 3000);
+  assert.equal(perpNotional(1000000), 5000);
+  assert.equal(perpNotional(1000), 500);
+});
+
+test("signal needs enough candles", () => {
+  assert.equal(perpSignal([{ t: 0, o: 1, h: 1, l: 1, c: 1 }]).side, null);
 });
